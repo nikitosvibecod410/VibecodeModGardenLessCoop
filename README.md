@@ -1,6 +1,8 @@
-# PvZ2 Gardendless (0.16.31) — оптимизация под слабые ПК + кооператив (Radmin VPN)
+# PvZ2 Gardendless 0.16.31 (PvZGE) — Co-op Mod + оптимизация для слабых ПК
 
-Сборка **PvZ2 Gardendless 0.16.31** для игры вдвоём по Radmin VPN и комфортного FPS на слабых компах. Графика и анимации оставлены как в оригинале.
+Сборка **Plants vs. Zombies 2: Gardendless 0.16.31 (PvZGE)** для игры вдвоём через **Radmin VPN** и стабильного FPS на слабых ПК. Графика, спрайты и анимации полностью сохранены как в оригинале.
+
+> Online Co-op / Multiplayer Mod for PvZ2 Gardendless (1 shared lawn, 2 independent sun balances, 2 independent plant decks) + Low-End PC Performance Optimization via Radmin VPN.
 
 ## Скачать
 
