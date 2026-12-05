@@ -4,8 +4,42 @@
  * - Online Co-op over Radmin VPN: 1 shared field, 2 independent sun balances, 2 independent plant selections
  */
 (function () {
+  window.__PVZGE_MOD_VERSION__ = 2;
   if (window.__PVZGE_OPT_COOP_LOADED__) return;
   window.__PVZGE_OPT_COOP_LOADED__ = true;
+
+  // =========================================================================
+  // 0. LIVE-TOGGLEABLE OPTIMIZATION SETTINGS (100% Visual Parity)
+  // =========================================================================
+  const OPT_STORAGE_KEY = "pvzge_opt_cfg_v2";
+  const OPT_DEFAULTS = {
+    master: true,
+    webgl: true,
+    shaders: true,
+    dragonbones: true,
+    pools: true,
+    ui: true,
+    audio: true,
+    showFps: false,
+  };
+  const OptCfg = Object.assign({}, OPT_DEFAULTS);
+  try {
+    const rawCfg = localStorage.getItem(OPT_STORAGE_KEY);
+    if (rawCfg) {
+      const parsed = JSON.parse(rawCfg);
+      if (parsed && typeof parsed === "object") {
+        Object.keys(OPT_DEFAULTS).forEach((k) => {
+          if (typeof parsed[k] === "boolean") OptCfg[k] = parsed[k];
+        });
+      }
+    }
+  } catch (e) {}
+
+  function saveOptCfg() {
+    try {
+      localStorage.setItem(OPT_STORAGE_KEY, JSON.stringify(OptCfg));
+    } catch (e) {}
+  }
 
   // =========================================================================
   // 1. PRE-ENGINE GPU / WEBGL OPTIMIZATIONS (Zero visual change)
@@ -13,7 +47,7 @@
   try {
     const origGetContext = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (type, attrs) {
-      if (type === "webgl" || type === "webgl2" || type === "experimental-webgl") {
+      if (OptCfg.master && OptCfg.webgl && (type === "webgl" || type === "webgl2" || type === "experimental-webgl")) {
         const patched = attrs ? Object.assign({}, attrs) : {};
         if (!patched.powerPreference || patched.powerPreference === "default") {
           patched.powerPreference = "high-performance";
@@ -42,7 +76,7 @@
         const origSetUniform = Pass.prototype.setUniform;
         const origGetHandle = Pass.prototype.getHandle;
         Pass.prototype.getHandle = function (name, offset, targetType) {
-          if ((offset === undefined || offset === 0) && (targetType === undefined || targetType === 0)) {
+          if (OptCfg.master && OptCfg.shaders && (offset === undefined || offset === 0) && (targetType === undefined || targetType === 0)) {
             let hc = this.__optHandleCache;
             if (!hc) hc = this.__optHandleCache = Object.create(null);
             const cached = hc[name];
@@ -54,6 +88,9 @@
           return origGetHandle.call(this, name, offset, targetType);
         };
         Pass.prototype.setUniform = function (handle, val) {
+          if (!OptCfg.master || !OptCfg.shaders) {
+            return origSetUniform.call(this, handle, val);
+          }
           if (!handle) return;
           let uc = this.__optUniformCache;
           if (!uc) uc = this.__optUniformCache = Object.create(null);
@@ -102,7 +139,7 @@
         if (desc && desc.set && !desc.set.__optPatched) {
           const origSet = desc.set;
           const wrappedSet = function (mat) {
-            if (this._customMaterial === mat) return;
+            if (OptCfg.master && OptCfg.shaders && this._customMaterial === mat) return;
             return origSet.call(this, mat);
           };
           wrappedSet.__optPatched = true;
@@ -122,8 +159,7 @@
         if (proto.updateAnimation && !proto.updateAnimation.__optPatched) {
           const origUpd = proto.updateAnimation;
           proto.updateAnimation = function (dt) {
-            if (this._color && this._color.a === 0) {
-              // Keep animation clock progressing for cached mode without forcing mesh rebuild
+            if (OptCfg.master && OptCfg.dragonbones && this._color && this._color.a === 0) {
               if (this.isAnimationCached && this.isAnimationCached() && this._frameCache && this._playing) {
                 this._accTime += dt * this.timeScale;
               }
@@ -218,16 +254,17 @@
       const cc = window.cc || (Sys.get && Sys.get("cc"));
       const Color = cc && cc.Color;
 
-      // 4a. NodePools.destroyPooly bugfix:
-      // Original code called n.clear() (destroying 100 pooled nodes at once) when n.size() > 100!
+      // 4a. NodePools.destroyPooly: prevent clear()-all-100 spikes
       const NodePoolsMod = getMod("NodePools.ts");
       if (NodePoolsMod && NodePoolsMod.NodePools) {
         const NP = NodePoolsMod.NodePools;
+        const origDestroyPooly = NP.destroyPooly;
         NP.destroyPooly = function (node) {
+          if (!OptCfg.master || !OptCfg.pools) return origDestroyPooly.call(this, node);
           if (node == null || !node.isValid) return;
           const pool = this.nodepools[node.name];
           if (pool) {
-            if (pool.size() >= 120) {
+            if (pool.size() >= 160) {
               node.destroy();
             } else {
               pool.put(node);
@@ -240,10 +277,30 @@
         };
       }
 
-      // 4b. ZombiePool.getBodyRecLeftest: O(N) min-X scan instead of shuffle + 2x filter + sort per frame!
+      // 4b. CharacterManager / ZombiePool / TombPool: O(N) zero-alloc scans
       const CharMgrMod = getMod("CharacterManager.ts");
       if (CharMgrMod && CharMgrMod.ZombiePool) {
+        const origLeftest = CharMgrMod.ZombiePool.getLeftest;
+        CharMgrMod.ZombiePool.getLeftest = function () {
+          if (!OptCfg.master || !OptCfg.pools) return origLeftest.call(this);
+          const arr = this.pool();
+          const len = arr.length;
+          if (!len) return undefined;
+          let best = arr[0];
+          let bestX = best ? best.worldPositionX : Infinity;
+          for (let i = 1; i < len; i++) {
+            const z = arr[i];
+            if (z && z.worldPositionX < bestX) {
+              bestX = z.worldPositionX;
+              best = z;
+            }
+          }
+          return best;
+        };
+
+        const origRecLeftest = CharMgrMod.ZombiePool.getBodyRecLeftest;
         CharMgrMod.ZombiePool.getBodyRecLeftest = function (pred) {
+          if (!OptCfg.master || !OptCfg.pools) return origRecLeftest.call(this, pred);
           const arr = this.pool();
           const len = arr.length;
           if (!len) return null;
@@ -265,13 +322,98 @@
         };
       }
 
-      // 4c. Lane.update: avoid allocating zombiePool().concat() every frame per lane
+      if (CharMgrMod && CharMgrMod.TombPool) {
+        const origTombLeft = CharMgrMod.TombPool.getLeftest;
+        CharMgrMod.TombPool.getLeftest = function (t) {
+          if (!OptCfg.master || !OptCfg.pools) return origTombLeft.call(this, t);
+          if (t === undefined) t = 0;
+          const arr = this.cm && this.cm.tombPool;
+          if (!arr || !arr.length) return null;
+          let best = null;
+          let bestX = Infinity;
+          for (let i = 0; i < arr.length; i++) {
+            const tb = arr[i];
+            if (!tb || tb.ignored) continue;
+            if (t === 1 && !tb.hypnotized) continue;
+            if (t === 0 && tb.hypnotized) continue;
+            const br = tb.bodyRec;
+            if (!br) continue;
+            const x = br.prjX().x;
+            if (x < bestX) {
+              bestX = x;
+              best = tb;
+            }
+          }
+          return best;
+        };
+      }
+
+      if (CharMgrMod && CharMgrMod.CharacterManager) {
+        const CMProto = CharMgrMod.CharacterManager.prototype;
+        const origCmUpd = CMProto.characterManagerUpdate;
+        const CardsMod = getMod("Cards.ts");
+        const LPMod = getMod("levelController.ts");
+        CMProto.characterManagerUpdate = function (dt) {
+          if (!OptCfg.master || !OptCfg.pools) return origCmUpd.call(this, dt);
+          const src = this.zombiePool;
+          const dst = this.zombieInLawnPool || (this.zombieInLawnPool = []);
+          dst.length = 0;
+          for (let i = 0; i < src.length; i++) {
+            const z = src[i];
+            if (z && z.isInLawn()) dst.push(z);
+          }
+          if (LPMod && LPMod.LevelPlay && LPMod.LevelPlay.gameStarted) {
+            this.playZombieGroan(dt);
+          }
+          if (CardsMod && CardsMod.Cards && CardsMod.Cards.component) {
+            CardsMod.Cards.component.cardsUpdate(dt);
+          }
+        };
+      }
+
+      // 4c. Lane.update & AnimationController pool recycle: eliminate concat() allocations
       const LaneMod = getMod("Lane.ts");
       if (LaneMod && LaneMod.Lane) {
+        const origLaneUpd = LaneMod.Lane.prototype.update;
         LaneMod.Lane.prototype.update = function (dt) {
+          if (!OptCfg.master || !OptCfg.pools) return origLaneUpd.call(this, dt);
           this.iceListener(dt);
           this.fenceIgnited = this.zombies.length <= 0;
           if (this.hurrikaleDuration > 0) this.hurrikaleDuration -= dt;
+        };
+      }
+
+      const AnmCtrlMod = getMod("AnimationController.ts");
+      if (AnmCtrlMod && AnmCtrlMod.AnimationController && NodePoolsMod && NodePoolsMod.NodePools) {
+        const ACProto = AnmCtrlMod.AnimationController.prototype;
+        const NP = NodePoolsMod.NodePools;
+        const origOnDisable = ACProto.onDisable;
+        ACProto.onDisable = function () {
+          if (!OptCfg.master || !OptCfg.pools) return origOnDisable.call(this);
+          const parts = this.otherPartsDB;
+          if (parts) {
+            for (let i = 0; i < parts.length; i++) {
+              const p = parts[i];
+              if (p) NP.destroyPooly(p.node);
+            }
+          }
+          if (this.plantUpperDB) {
+            NP.destroyPooly(this.plantUpperDB.node);
+            this.plantUpperDB = null;
+          }
+        };
+        const origThrowBNF = ACProto.throwAllBackNFront;
+        ACProto.throwAllBackNFront = function () {
+          if (!OptCfg.master || !OptCfg.pools) return origThrowBNF.call(this);
+          const parts = this.otherPartsDB;
+          if (parts) {
+            for (let i = parts.length - 1; i >= 0; i--) {
+              const p = parts[i];
+              if (p) NP.destroyPooly(p.node);
+            }
+          }
+          this.vinebackDB = null;
+          this.potFrontDB = null;
         };
       }
 
@@ -281,9 +423,11 @@
       if (LawnMod && LawnMod.lawn && LevelPlayMod && LevelPlayMod.LevelPlay) {
         const origShouldMat = LawnMod.lawn.prototype.shouldMaterial;
         LawnMod.lawn.prototype.shouldMaterial = function () {
-          const g = !!LevelPlayMod.LevelPlay.__golden;
-          if (this.__optLastGolden === g) return;
-          this.__optLastGolden = g;
+          if (OptCfg.master && OptCfg.ui) {
+            const g = !!LevelPlayMod.LevelPlay.__golden;
+            if (this.__optLastGolden === g) return;
+            this.__optLastGolden = g;
+          }
           return origShouldMat.call(this);
         };
       }
@@ -293,30 +437,34 @@
       if (SeedChooserMod && SeedChooserMod.SeedChooser) {
         const origSCUpdate = SeedChooserMod.SeedChooser.prototype.update;
         SeedChooserMod.SeedChooser.prototype.update = function (dt) {
-          const sv = this.scrollView;
-          if (sv && sv.getScrollOffset) {
-            const off = sv.getScrollOffset();
-            const cnt = this.CFs ? this.CFs.length : 0;
-            if (this.__optOffY === off.y && this.__optOffX === off.x && this.__optCnt === cnt) {
-              return;
+          if (OptCfg.master && OptCfg.ui) {
+            const sv = this.scrollView;
+            if (sv && sv.getScrollOffset) {
+              const off = sv.getScrollOffset();
+              const cnt = this.CFs ? this.CFs.length : 0;
+              if (this.__optOffY === off.y && this.__optOffX === off.x && this.__optCnt === cnt) {
+                return;
+              }
+              this.__optOffY = off.y;
+              this.__optOffX = off.x;
+              this.__optCnt = cnt;
             }
-            this.__optOffY = off.y;
-            this.__optOffX = off.x;
-            this.__optCnt = cnt;
           }
           return origSCUpdate.call(this, dt);
         };
       }
 
-      // 4f. Plant.shouldColor & Zombie.shouldColor & Character.followShade: dirty checks (zero Color allocations)
+      // 4f. Plant.shouldColor & Zombie.shouldColor & Character.followShade: dirty checks
       const PlantMod = getMod("Plant.ts");
       if (PlantMod && PlantMod.Plant) {
+        const origPlantColor = PlantMod.Plant.prototype.shouldColor;
         PlantMod.Plant.prototype.shouldColor = function () {
+          if (!OptCfg.master || !OptCfg.dragonbones) return origPlantColor.call(this);
           let r = 255, g = 255, b = 255, a = 255;
           if (this.isAlive()) {
             const lnc = this.plantInLnC;
             if (lnc && lnc.iceblock) {
-              // 255,255,255,255
+              // white
             } else if (this.sheepend) {
               a = 0;
             } else if (lnc && lnc.ChargePlantStucking) {
@@ -344,20 +492,21 @@
       if (ZombieMod && ZombieMod.Zombie) {
         const origZShouldColor = ZombieMod.Zombie.prototype.shouldColor;
         ZombieMod.Zombie.prototype.shouldColor = function () {
-          // Fast-path common alive/normal zombie (most zombies on screen!)
-          if (
-            !this.displayedStuck &&
-            (!this.hiddenWhenTooFar || (this.worldPositionX <= 1200 && this.worldPositionX >= -200)) &&
-            (!this.iceblocked || (this.iceblock && this.iceblock.isIce)) &&
-            (!this.coloredWhenHypnotized || !this.hypnotized || this.dead)
-          ) {
-            const db = this.body && this.body.db;
-            if (db) {
-              const c = db.color;
-              if (c.r === 255 && c.g === 255 && c.b === 255 && c.a === 255) return;
-              if (!this.__optWhite) this.__optWhite = new Color(255, 255, 255, 255);
-              db.color = this.__optWhite;
-              return;
+          if (OptCfg.master && OptCfg.dragonbones) {
+            if (
+              !this.displayedStuck &&
+              (!this.hiddenWhenTooFar || (this.worldPositionX <= 1200 && this.worldPositionX >= -200)) &&
+              (!this.iceblocked || (this.iceblock && this.iceblock.isIce)) &&
+              (!this.coloredWhenHypnotized || !this.hypnotized || this.dead)
+            ) {
+              const db = this.body && this.body.db;
+              if (db) {
+                const c = db.color;
+                if (c.r === 255 && c.g === 255 && c.b === 255 && c.a === 255) return;
+                if (!this.__optWhite) this.__optWhite = new Color(255, 255, 255, 255);
+                db.color = this.__optWhite;
+                return;
+              }
             }
           }
           return origZShouldColor.call(this);
@@ -368,7 +517,7 @@
       if (CharacterMod && CharacterMod.Character) {
         const origFollowShade = CharacterMod.Character.prototype.followShade;
         CharacterMod.Character.prototype.followShade = function () {
-          if (!this.disabled && this.useShade && this.shade && this.inLnC) {
+          if (OptCfg.master && OptCfg.dragonbones && !this.disabled && this.useShade && this.shade && this.inLnC) {
             const sx = this.shadeSocket ? this.shadeSocket.worldPosition.x : this.worldPositionX;
             const sy = this.worldPositionY - this.depthStartingZ;
             if (this.__optShadeX !== sx || this.__optShadeY !== sy) {
@@ -405,8 +554,10 @@
       const PSDMod = getMod("ParticleSelfdestroy.ts");
       const MatMod = getMod("Materials.ts");
       if (PSDMod && PSDMod.ParticleSelfdestroy && MatMod) {
+        const origPsdUpd = PSDMod.ParticleSelfdestroy.prototype.update;
         let sharedIdleMat = null;
         PSDMod.ParticleSelfdestroy.prototype.update = function (dt) {
+          if (!OptCfg.master || !OptCfg.shaders) return origPsdUpd.call(this, dt);
           const isIdle = this._HighRed <= 0 && this._TotalRGB <= 0 && !this._Golden;
           if (isIdle && MatMod.materialRes && MatMod.materialRes.addColorEffect) {
             if (!sharedIdleMat) {
@@ -442,11 +593,53 @@
       if (SettingWinMod && SettingWinMod.SettingWindow) {
         const origSWUpdate = SettingWinMod.SettingWindow.prototype.update;
         SettingWinMod.SettingWindow.prototype.update = function (dt) {
-          this.__optAcc = (this.__optAcc || 0) + dt;
-          if (this.__optAcc < 0.1) return;
-          this.__optAcc = 0;
+          if (OptCfg.master && OptCfg.ui) {
+            this.__optAcc = (this.__optAcc || 0) + dt;
+            if (this.__optAcc < 0.1) return;
+            this.__optAcc = 0;
+          }
           return origSWUpdate.call(this, dt);
         };
+      }
+
+      // 4i. SoundRescourses: fast cooldown loops (zero per-sound closure allocation)
+      const SoundResMod = getMod("SoundRescourses.ts");
+      if (SoundResMod && SoundResMod.sounds && SoundResMod.sounds.sr && SoundResMod.sounds.sr.constructor) {
+        const SRClass = SoundResMod.sounds.sr.constructor;
+        const srProto = SRClass.prototype;
+        if (srProto && srProto.playOneShotTauri && srProto.playOneShotTauri.length >= 2) {
+          const origTauriShot = srProto.playOneShotTauri;
+          srProto.playOneShotTauri = function (name, vol, cd, cdSC, isMusic, noStack, speed) {
+            if (!OptCfg.master || !OptCfg.audio) {
+              return origTauriShot.call(this, name, vol, cd, cdSC, isMusic, noStack, speed);
+            }
+            if (!name) return;
+            if (vol === undefined) vol = 1;
+            if (cd === undefined) cd = NaN;
+            if (cdSC === undefined) cdSC = 0;
+            if (isMusic === undefined) isMusic = false;
+            if (noStack === undefined) noStack = false;
+            if (speed === undefined) speed = 1;
+            const cool = this.coolingDownTauriSounds;
+            if (cool) {
+              for (let i = 0; i < cool.length; i++) {
+                const it = cool[i];
+                if (it && it.speed == speed && it.name == name) return;
+              }
+            }
+            const tick = this.tickPlayTauriSounds;
+            if (tick) {
+              for (let i = 0; i < tick.length; i++) {
+                const it = tick[i];
+                if (it && it.name == name) {
+                  if (!noStack) it.volume = Math.min(1, it.volume + vol);
+                  return;
+                }
+              }
+            }
+            return origTauriShot.call(this, name, vol, cd, cdSC, isMusic, noStack, speed);
+          };
+        }
       }
     } catch (e) {
       console.warn("[OPT] Game optimization warning:", e);
@@ -525,33 +718,94 @@
       this.disconnect();
       let clean = (addr || "").trim();
       if (!clean) clean = "127.0.0.1:25566";
-      if (!/^wss?:\/\//i.test(clean)) clean = "ws://" + clean;
-      if (!/:\d+(\/|$)/.test(clean.replace(/^wss?:\/\//i, ""))) clean += ":25566";
-      const sep = clean.includes("?") ? "&" : "?";
-      const url = clean + sep + "role=" + (wantedRole === 1 ? "host" : "guest");
+      clean = clean.replace(/^wss?:\/\//i, "").replace(/\/+$/, "");
+      let targetHost = clean;
+      let targetPort = 25566;
+      const mPort = clean.match(/^([^:\/]+):(\d+)$/);
+      if (mPort) {
+        targetHost = mPort[1];
+        targetPort = parseInt(mPort[2], 10) || 25566;
+      }
 
-      setStatus("Подключение к " + clean + " ...");
+      const connectDirectFallback = () => {
+        const directHost = wantedRole === 1 ? "127.0.0.1" : targetHost;
+        const directUrl = `ws://${directHost}:${targetPort}?role=${wantedRole === 1 ? "host" : "guest"}`;
+        setStatus(`Прямое подключение к ${directHost}:${targetPort} ...`);
+        let dws;
+        try {
+          dws = new WebSocket(directUrl);
+        } catch (e) {
+          setStatus("Ошибка адреса: " + e.message, true);
+          return;
+        }
+        this.ws = dws;
+        dws.onopen = () => {
+          setStatus("Соединение установлено, ждём комнату...");
+        };
+        dws.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            this.onMessage(msg);
+          } catch (e) {}
+        };
+        dws.onerror = () => {
+          setStatus(
+            wantedRole === 1
+              ? `Сервер не запущен на порту ${targetPort}. Запускайте игру через лаунчер или Start_Radmin_Server.bat`
+              : `Не удалось подключиться к ${targetHost}:${targetPort} (проверьте Radmin VPN, сервер хоста и брандмауэр)`,
+            true
+          );
+        };
+        dws.onclose = () => {
+          const wasConn = this.connected;
+          this.connected = false;
+          this.active = false;
+          this.partnerConnected = false;
+          this.pingMs = null;
+          if (this._pingTimer) { clearInterval(this._pingTimer); this._pingTimer = null; }
+          if (this._syncTimer) { clearInterval(this._syncTimer); this._syncTimer = null; }
+          if (wasConn) setStatus("Отключено от комнаты", true);
+          updateCoopHud();
+        };
+      };
+
+      // Primary path: connect via local Launcher Bridge (ws://127.0.0.1:25567), bypassing WebView CSP/Mixed-Content quirks
+      setStatus(wantedRole === 1 ? "Поднимаем комнату Хоста..." : `Подключение к ${targetHost}:${targetPort} ...`);
       let ws;
+      let openedViaBridge = false;
       try {
-        ws = new WebSocket(url);
+        ws = new WebSocket("ws://127.0.0.1:25567/?mode=coop");
       } catch (e) {
-        setStatus("Ошибка адреса: " + e.message, true);
+        connectDirectFallback();
         return;
       }
       this.ws = ws;
       ws.onopen = () => {
-        setStatus("Соединение установлено, ждём комнату...");
+        openedViaBridge = true;
+        if (wantedRole === 1) {
+          ws.send(JSON.stringify({ t: "_bridge_host", port: targetPort }));
+        } else {
+          ws.send(JSON.stringify({ t: "_bridge_join", host: targetHost, port: targetPort }));
+        }
       };
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
+          if (msg.t === "_bridge_err") {
+            setStatus(msg.msg || "Ошибка подключения через мост", true);
+            return;
+          }
           this.onMessage(msg);
         } catch (e) {}
       };
       ws.onerror = () => {
-        setStatus("Ошибка подключения (проверьте Radmin VPN и порт 25566)", true);
+        if (!openedViaBridge && this.ws === ws) {
+          this.ws = null;
+          connectDirectFallback();
+        }
       };
       ws.onclose = () => {
+        if (!openedViaBridge) return;
         const wasConn = this.connected;
         this.connected = false;
         this.active = false;
@@ -1884,9 +2138,36 @@
   }
 
   // =========================================================================
-  // 7. CLEAN FLOATING CO-OP UI & HUD OVERLAY (F9 toggle, non-intrusive)
+  // 7. FLOATING CO-OP & OPTIMIZATION SETTINGS UI (F9 toggle)
   // =========================================================================
-  let uiRoot, panelEl, hudEl, statusEl, toggleBtn;
+  let uiRoot, panelEl, hudEl, fpsEl, statusEl, toggleBtn;
+  let fpsTimerStarted = false;
+  function startFpsMeter() {
+    if (fpsTimerStarted) return;
+    fpsTimerStarted = true;
+    let frames = 0;
+    let last = performance.now();
+    function tick(now) {
+      frames++;
+      if (now - last >= 500) {
+        if (fpsEl) {
+          if (OptCfg.showFps) {
+            const fps = Math.round((frames * 1000) / (now - last));
+            fpsEl.style.display = "inline-block";
+            fpsEl.textContent = fps + " FPS";
+            fpsEl.style.color = fps >= 50 ? "#9be89b" : (fps >= 30 ? "#ffd84d" : "#ff7b7b");
+          } else {
+            fpsEl.style.display = "none";
+          }
+        }
+        frames = 0;
+        last = now;
+      }
+      requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  }
+
   function setStatus(txt, isErr) {
     if (!statusEl) return;
     statusEl.textContent = txt;
@@ -1897,7 +2178,7 @@
     if (!hudEl) return;
     if (!Coop.connected) {
       hudEl.style.display = "none";
-      if (toggleBtn) toggleBtn.textContent = "CO-OP (F9)";
+      if (toggleBtn) toggleBtn.textContent = "CO-OP / Настройки (F9)";
       return;
     }
     hudEl.style.display = "flex";
@@ -1937,53 +2218,157 @@
     const bar = document.createElement("div");
     bar.style.cssText = "display:flex;align-items:center;gap:6px;justify-content:flex-end;pointer-events:auto;";
 
+    fpsEl = document.createElement("span");
+    fpsEl.style.cssText = "display:none;padding:4px 8px;border-radius:8px;background:rgba(15,20,28,0.82);border:1px solid rgba(255,255,255,0.16);font-weight:700;font-variant-numeric:tabular-nums;";
+
     hudEl = document.createElement("div");
     hudEl.style.cssText = "display:none;align-items:center;gap:10px;padding:4px 10px;border-radius:8px;background:rgba(15,20,28,0.82);border:1px solid rgba(255,255,255,0.16);backdrop-filter:blur(4px);";
 
     toggleBtn = document.createElement("button");
-    toggleBtn.textContent = "CO-OP (F9)";
+    toggleBtn.textContent = "CO-OP / Настройки (F9)";
     toggleBtn.style.cssText = "cursor:pointer;padding:5px 10px;border-radius:8px;border:1px solid rgba(110,220,130,0.45);background:rgba(20,34,26,0.88);color:#b8ffc4;font-weight:600;font-size:12px;";
     toggleBtn.onclick = () => {
       panelEl.style.display = panelEl.style.display === "none" ? "block" : "none";
     };
 
+    bar.appendChild(fpsEl);
     bar.appendChild(hudEl);
     bar.appendChild(toggleBtn);
     uiRoot.appendChild(bar);
 
     panelEl = document.createElement("div");
-    panelEl.style.cssText = "display:none;margin-top:6px;width:300px;padding:12px;border-radius:10px;background:rgba(16,20,27,0.94);border:1px solid rgba(255,255,255,0.18);box-shadow:0 8px 24px rgba(0,0,0,0.5);pointer-events:auto;";
+    panelEl.style.cssText = "display:none;margin-top:6px;width:330px;padding:12px;border-radius:10px;background:rgba(16,20,27,0.95);border:1px solid rgba(255,255,255,0.18);box-shadow:0 8px 24px rgba(0,0,0,0.55);pointer-events:auto;";
 
-    const savedIp = localStorage.getItem("pvzge_radmin_ip") || "26.x.x.x:25566";
+    const savedIp = localStorage.getItem("pvzge_radmin_ip") || "26.x.x.x";
+    const bootInfo = window.__PVZGE_LAUNCHER_INFO__ || {};
+    const myRadmin = bootInfo.radminIp || "";
+    const verLabel = "v" + (bootInfo.modVer || window.__PVZGE_MOD_VERSION__ || 2);
+
     panelEl.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-        <b style="font-size:13px;color:#9be89b;">Radmin VPN Co-op (1 поле / 2 солнца / 2 колоды)</b>
+        <b style="font-size:13px;color:#9be89b;">PvZ2 Co-op & Оптимизация (${verLabel})</b>
         <span id="coop-close" style="cursor:pointer;opacity:.7;padding:0 4px;">✕</span>
       </div>
-      <div style="margin-bottom:8px;">
-        <label style="display:block;margin-bottom:3px;opacity:.8;">IP хоста в Radmin VPN (порт 25566):</label>
-        <input id="coop-ip" type="text" value="${savedIp}" style="width:100%;box-sizing:border-box;padding:6px 8px;border-radius:6px;border:1px solid rgba(255,255,255,0.2);background:#0d1117;color:#fff;font-size:12px;">
+      <div style="display:flex;gap:4px;margin-bottom:10px;">
+        <button id="tab-coop-btn" style="flex:1;cursor:pointer;padding:5px;border-radius:6px;border:1px solid #4caf50;background:rgba(46,125,50,0.35);color:#fff;font-weight:600;font-size:12px;">Кооператив</button>
+        <button id="tab-opt-btn" style="flex:1;cursor:pointer;padding:5px;border-radius:6px;border:1px solid rgba(255,255,255,0.18);background:transparent;color:#ccc;font-weight:600;font-size:12px;">Оптимизация ПК</button>
       </div>
-      <div style="display:flex;gap:6px;margin-bottom:8px;">
-        <button id="coop-host-btn" style="flex:1;cursor:pointer;padding:6px;border-radius:6px;border:none;background:#2e7d32;color:#fff;font-weight:600;">Создать (Host P1)</button>
-        <button id="coop-join-btn" style="flex:1;cursor:pointer;padding:6px;border-radius:6px;border:none;background:#1565c0;color:#fff;font-weight:600;">Войти (Guest P2)</button>
+      <div id="tab-coop-pane">
+        ${myRadmin ? `<div style="margin-bottom:8px;padding:6px 8px;border-radius:6px;background:rgba(255,255,255,0.06);display:flex;justify-content:space-between;align-items:center;font-size:11px;">
+          <span>Твой Radmin IP: <b style="color:#ffd84d">${myRadmin}</b></span>
+          <button id="coop-copy-ip" style="cursor:pointer;padding:2px 6px;border-radius:4px;border:1px solid rgba(255,255,255,0.25);background:#1b222c;color:#fff;font-size:10px;">Копировать</button>
+        </div>` : ""}
+        <div style="margin-bottom:8px;">
+          <label style="display:block;margin-bottom:3px;opacity:.8;">IP хоста в Radmin VPN (порт 25566):</label>
+          <input id="coop-ip" type="text" value="${savedIp}" style="width:100%;box-sizing:border-box;padding:6px 8px;border-radius:6px;border:1px solid rgba(255,255,255,0.2);background:#0d1117;color:#fff;font-size:12px;">
+        </div>
+        <div style="display:flex;gap:6px;margin-bottom:8px;">
+          <button id="coop-host-btn" style="flex:1;cursor:pointer;padding:6px;border-radius:6px;border:none;background:#2e7d32;color:#fff;font-weight:600;">Создать (Host P1)</button>
+          <button id="coop-join-btn" style="flex:1;cursor:pointer;padding:6px;border-radius:6px;border:none;background:#1565c0;color:#fff;font-weight:600;">Войти (Guest P2)</button>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+            <input id="coop-unlock" type="checkbox" checked>
+            <span>Открыть все растения в Co-op</span>
+          </label>
+          <button id="coop-disc-btn" style="cursor:pointer;padding:4px 8px;border-radius:6px;border:1px solid rgba(255,100,100,0.4);background:transparent;color:#ff8a8a;font-size:11px;">Отключиться</button>
+        </div>
+        <div id="coop-status" style="font-size:11px;line-height:1.4;color:#ccc;min-height:16px;">Хост жмёт «Создать (Host P1)», друг вводит Radmin IP хоста и жмёт «Войти (Guest P2)».</div>
       </div>
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-        <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
-          <input id="coop-unlock" type="checkbox" checked>
-          <span>Открыть все растения в Co-op</span>
-        </label>
-        <button id="coop-disc-btn" style="cursor:pointer;padding:4px 8px;border-radius:6px;border:1px solid rgba(255,100,100,0.4);background:transparent;color:#ff8a8a;font-size:11px;">Отключиться</button>
+      <div id="tab-opt-pane" style="display:none;font-size:11.5px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:5px 7px;margin-bottom:6px;border-radius:6px;background:rgba(76,175,80,0.14);border:1px solid rgba(76,175,80,0.35);">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:600;">
+            <input id="opt-master" type="checkbox">
+            <span>Включить всю оптимизацию</span>
+          </label>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:5px;margin-bottom:8px;">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input data-opt="webgl" type="checkbox"><span>GPU / WebGL ускорение (перезапуск)</span></label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input data-opt="shaders" type="checkbox"><span>Кэш шейдеров и материалов</span></label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input data-opt="dragonbones" type="checkbox"><span>Скелеты DragonBones и тени</span></label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input data-opt="pools" type="checkbox"><span>Пулы объектов и быстрые сканы</span></label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input data-opt="ui" type="checkbox"><span>Оптимизация UI, скролла и сцен</span></label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input data-opt="audio" type="checkbox"><span>Кэш звуков без лагов в замесах</span></label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;border-top:1px solid rgba(255,255,255,0.1);padding-top:5px;"><input data-opt="showFps" type="checkbox"><span>Показывать счётчик FPS</span></label>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button id="opt-all-on" style="flex:1;cursor:pointer;padding:5px;border-radius:6px;border:none;background:#2e7d32;color:#fff;font-weight:600;font-size:11px;">Вкл всё на макс</button>
+          <button id="opt-all-off" style="flex:1;cursor:pointer;padding:5px;border-radius:6px;border:1px solid rgba(255,100,100,0.45);background:transparent;color:#ff9e9e;font-weight:600;font-size:11px;">Вырубить всё</button>
+        </div>
       </div>
-      <div id="coop-status" style="font-size:11px;line-height:1.4;color:#ccc;min-height:16px;">Хост запускает Start_Radmin_Server.bat и жмёт «Создать». Игрок 2 вводит IP из Radmin VPN и жмёт «Войти».</div>
     `;
 
     uiRoot.appendChild(panelEl);
     document.body.appendChild(uiRoot);
+    startFpsMeter();
 
     statusEl = panelEl.querySelector("#coop-status");
     const ipInput = panelEl.querySelector("#coop-ip");
     const unlockCb = panelEl.querySelector("#coop-unlock");
+    const tabCoopBtn = panelEl.querySelector("#tab-coop-btn");
+    const tabOptBtn = panelEl.querySelector("#tab-opt-btn");
+    const tabCoopPane = panelEl.querySelector("#tab-coop-pane");
+    const tabOptPane = panelEl.querySelector("#tab-opt-pane");
+
+    function showTab(which) {
+      const isCoop = which === "coop";
+      tabCoopPane.style.display = isCoop ? "block" : "none";
+      tabOptPane.style.display = isCoop ? "none" : "block";
+      tabCoopBtn.style.background = isCoop ? "rgba(46,125,50,0.35)" : "transparent";
+      tabCoopBtn.style.borderColor = isCoop ? "#4caf50" : "rgba(255,255,255,0.18)";
+      tabCoopBtn.style.color = isCoop ? "#fff" : "#ccc";
+      tabOptBtn.style.background = !isCoop ? "rgba(46,125,50,0.35)" : "transparent";
+      tabOptBtn.style.borderColor = !isCoop ? "#4caf50" : "rgba(255,255,255,0.18)";
+      tabOptBtn.style.color = !isCoop ? "#fff" : "#ccc";
+    }
+    tabCoopBtn.onclick = () => showTab("coop");
+    tabOptBtn.onclick = () => showTab("opt");
+
+    const copyBtn = panelEl.querySelector("#coop-copy-ip");
+    if (copyBtn && myRadmin) {
+      copyBtn.onclick = () => {
+        try {
+          navigator.clipboard.writeText(myRadmin);
+          copyBtn.textContent = "Скопировано!";
+          setTimeout(() => { copyBtn.textContent = "Копировать"; }, 1200);
+        } catch (e) {}
+      };
+    }
+
+    const masterCb = panelEl.querySelector("#opt-master");
+    const subCbs = panelEl.querySelectorAll("input[data-opt]");
+    function syncOptCheckboxes() {
+      masterCb.checked = !!OptCfg.master;
+      subCbs.forEach((cb) => {
+        const k = cb.getAttribute("data-opt");
+        cb.checked = !!OptCfg[k];
+        if (k !== "showFps") cb.disabled = !OptCfg.master;
+      });
+    }
+    syncOptCheckboxes();
+    masterCb.onchange = () => {
+      OptCfg.master = !!masterCb.checked;
+      saveOptCfg();
+      syncOptCheckboxes();
+    };
+    subCbs.forEach((cb) => {
+      cb.onchange = () => {
+        const k = cb.getAttribute("data-opt");
+        OptCfg[k] = !!cb.checked;
+        saveOptCfg();
+      };
+    });
+    panelEl.querySelector("#opt-all-on").onclick = () => {
+      OptCfg.master = true; OptCfg.webgl = true; OptCfg.shaders = true;
+      OptCfg.dragonbones = true; OptCfg.pools = true; OptCfg.ui = true; OptCfg.audio = true;
+      saveOptCfg();
+      syncOptCheckboxes();
+    };
+    panelEl.querySelector("#opt-all-off").onclick = () => {
+      OptCfg.master = false;
+      saveOptCfg();
+      syncOptCheckboxes();
+    };
 
     panelEl.querySelector("#coop-close").onclick = () => { panelEl.style.display = "none"; };
     panelEl.querySelector("#coop-host-btn").onclick = () => {
