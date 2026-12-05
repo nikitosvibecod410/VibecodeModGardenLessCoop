@@ -1,3 +1,5 @@
+![PvZ2 Gardendless 0.16.31 Co-op Mod](banner.png)
+
 # PvZ2 Gardendless 0.16.31 (PvZGE) — Co-op Mod + оптимизация для слабых ПК
 
 Сборка **Plants vs. Zombies 2: Gardendless 0.16.31 (PvZGE)** для игры вдвоём через **Radmin VPN** и стабильного FPS на слабых ПК. Графика, спрайты и анимации полностью сохранены как в оригинале.
