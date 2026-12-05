@@ -1,0 +1,9 @@
+{
+  "modVersion": 2,
+  "baseVersion": 2,
+  "launcherVersion": 2,
+  "modUrl": "https://raw.githubusercontent.com/nikitosvibecod410/VibecodeModGardenLessCoop/main/coop_opt_mod.js",
+  "baseExeUrl": "https://github.com/nikitosvibecod410/VibecodeModGardenLessCoop/releases/download/v0.16.31-coop/pvzge-0.16.31-coop.exe",
+  "baseExeSize": 1211899904,
+  "launcherUrl": "https://github.com/nikitosvibecod410/VibecodeModGardenLessCoop/releases/download/v0.16.31-coop/PvZ2_Coop_Setup.exe"
+}
