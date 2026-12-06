@@ -4,12 +4,12 @@
  * - Online Co-op over Radmin VPN: 1 shared field, 2 independent sun balances, 2 independent plant selections
  */
 (function () {
-  window.__PVZGE_MOD_VERSION__ = 2;
+  window.__PVZGE_MOD_VERSION__ = 3;
   if (window.__PVZGE_OPT_COOP_LOADED__) return;
   window.__PVZGE_OPT_COOP_LOADED__ = true;
 
   // =========================================================================
-  // 0. LIVE-TOGGLEABLE OPTIMIZATION SETTINGS (100% Visual Parity)
+  // 0. LIVE-TOGGLEABLE OPTIMIZATION SETTINGS (100% Visual Parity + Tile Anim Toggle)
   // =========================================================================
   const OPT_STORAGE_KEY = "pvzge_opt_cfg_v2";
   const OPT_DEFAULTS = {
@@ -20,6 +20,7 @@
     pools: true,
     ui: true,
     audio: true,
+    tileAnim: true,
     showFps: false,
   };
   const OptCfg = Object.assign({}, OPT_DEFAULTS);
@@ -638,6 +639,165 @@
               }
             }
             return origTauriShot.call(this, name, vol, cd, cdSC, isMusic, noStack, speed);
+          };
+        }
+      }
+
+      // 4j. Square & LnC: eliminate 45-tile per-frame loops & optional tile planting animations
+      const SquareMod = getMod("Square.ts");
+      const LnCMod = getMod("LnC.ts");
+      const MouseMod = getMod("Mouse.ts");
+      const PFingersMod = getMod("PowerupFingers.ts");
+      const UIInGameMod = getMod("UI.ts");
+      if (SquareMod && SquareMod.Square) {
+        const Sq = SquareMod.Square;
+        const origGetAllLnC = Sq.getAllLnC;
+        Sq.getAllLnC = function () {
+          if (!OptCfg.master || !OptCfg.pools) return origGetAllLnC.call(this);
+          const comp = this.component;
+          if (comp && comp.__optAllLnC && comp.__optAllLnC.length === Sq.LaneCount * Sq.ColumnCount) {
+            return comp.__optAllLnC;
+          }
+          const arr = origGetAllLnC.call(this);
+          if (comp && arr && arr.length === Sq.LaneCount * Sq.ColumnCount) {
+            comp.__optAllLnC = arr;
+          }
+          return arr;
+        };
+
+        const origGetAllLane = Sq.getAllLane;
+        Sq.getAllLane = function () {
+          if (!OptCfg.master || !OptCfg.pools) return origGetAllLane.call(this);
+          const comp = this.component;
+          if (comp && comp.__optAllLane && comp.__optAllLane.length === Sq.LaneCount) {
+            return comp.__optAllLane;
+          }
+          const arr = origGetAllLane.call(this);
+          if (comp && arr && arr.length === Sq.LaneCount) {
+            comp.__optAllLane = arr;
+          }
+          return arr;
+        };
+
+        const origMoveCrossing = Sq.moveCrossing;
+        Sq.moveCrossing = function (l, c) {
+          if (OptCfg.master && (OptCfg.pools || OptCfg.tileAnim)) {
+            if (l === undefined) l = -1;
+            if (c === undefined) c = -1;
+            const comp = this.component;
+            if (comp && comp.__optCrossL === l && comp.__optCrossC === c) return;
+            if (comp) {
+              comp.__optCrossL = l;
+              comp.__optCrossC = c;
+            }
+          }
+          return origMoveCrossing.call(this, l, c);
+        };
+
+        const origSqUpdate = Sq.prototype.update;
+        if (origSqUpdate && MouseMod && MouseMod.Mouse && PFingersMod && PFingersMod.PowerupFingers && UIInGameMod && UIInGameMod.UIInGame && LevelPlayMod && LevelPlayMod.LevelPlay) {
+          const Mouse = MouseMod.Mouse;
+          const PFingers = PFingersMod.PowerupFingers;
+          const UIIG = UIInGameMod.UIInGame;
+          const LP = LevelPlayMod.LevelPlay;
+          Sq.prototype.update = function (dt) {
+            if (!OptCfg.master || !OptCfg.pools) return origSqUpdate.call(this, dt);
+            const l = Sq.judgeLIndex(Mouse.position.y);
+            const c = Sq.judgeCIndex(Mouse.position.x);
+            const cur = Sq.getLnC(l, c);
+            Mouse.mouseInL = l;
+            Mouse.mouseInC = c;
+            if (Mouse.mouseInLnC != cur) {
+              const prev = Mouse.mouseInLnC;
+              if (PFingers.component) PFingers.component.onMouseInLnCChanged(prev, cur);
+              if (prev) prev.onMouseLeave();
+              Mouse.mouseInLnC = cur && cur.isInLawn() ? cur : null;
+              if (cur) cur.onMouseEnter();
+            }
+            if (Sq.lncSelectionMode == 1 && cur && cur.index == 1 && cur.isInLawn()) {
+              Sq.moveCrossing(l, c);
+            } else {
+              Sq.moveCrossing(-1, -1);
+            }
+            this.moveCart();
+
+            const all = Sq.getAllLnC();
+            const hideMold = !!(cur && cur.mold && LP.gaming && UIIG.index >= 0 && UIIG.index <= 8);
+            const won = !!(LP.component && LP.component.gameWon);
+            const moldState = hideMold ? 1 : (won ? 2 : 0);
+            if (this.__optMoldState !== moldState) {
+              this.__optMoldState = moldState;
+              if (hideMold) {
+                for (let i = 0; i < all.length; i++) {
+                  const e = all[i];
+                  if (e && e.mold) e.mold.playHide();
+                }
+              } else if (!won) {
+                for (let i = 0; i < all.length; i++) {
+                  const e = all[i];
+                  if (e && e.mold) e.mold.playIdle();
+                }
+              }
+            }
+
+            const cf = UIIG.component ? UIIG.component.currentCF : null;
+            const pf = cf && cf.PF;
+            const isDeadPlant = !!(pf && pf.TAGS && pf.TAGS.includes("deadPlant"));
+            if (isDeadPlant) {
+              this.__optDeadPlantShown = true;
+              for (let i = 0; i < all.length; i++) {
+                if (all[i]) all[i].showDeadPlant();
+              }
+            } else if (this.__optDeadPlantShown !== false) {
+              this.__optDeadPlantShown = false;
+              for (let i = 0; i < all.length; i++) {
+                if (all[i]) all[i].hideDeadPlant();
+              }
+              if (Sq.deadplantLayer) Sq.deadplantLayer.destroyAllChildren();
+            }
+
+            this.dealElectricLines(dt);
+          };
+        }
+      }
+
+      if (LnCMod && LnCMod.LnC) {
+        const LnCProto = LnCMod.LnC.prototype;
+        const origSelection = LnCProto.selection;
+        if (origSelection) {
+          LnCProto.selection = function () {
+            if (!OptCfg.master || !OptCfg.tileAnim) {
+              if (this.selectionDB && this.selectionDB.node && !this.selectionDB.node.active) {
+                this.selectionDB.node.active = true;
+              }
+              return origSelection.call(this);
+            }
+            const savedDB = this.selectionDB;
+            if (savedDB && savedDB.node && savedDB.node.active) {
+              savedDB.node.active = false;
+            }
+            this.selectionDB = null;
+            try {
+              return origSelection.call(this);
+            } finally {
+              this.selectionDB = savedDB;
+            }
+          };
+        }
+
+        const origSpawnParticle = LnCProto.playPlantSpawnParticle;
+        const SoundRes2 = getMod("SoundRescourses.ts");
+        const SqType = LnCMod.SquareType;
+        if (origSpawnParticle) {
+          LnCProto.playPlantSpawnParticle = function () {
+            if (!OptCfg.master || !OptCfg.tileAnim) {
+              return origSpawnParticle.call(this);
+            }
+            if (SoundRes2 && SoundRes2.sounds) {
+              const waterId = SqType ? SqType.water : 2;
+              if (this.squareType == waterId) SoundRes2.sounds.playPlantOnWater();
+              else SoundRes2.sounds.playPlantOnFloor();
+            }
           };
         }
       }
@@ -2289,6 +2449,7 @@
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input data-opt="pools" type="checkbox"><span>Пулы объектов и быстрые сканы</span></label>
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input data-opt="ui" type="checkbox"><span>Оптимизация UI, скролла и сцен</span></label>
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input data-opt="audio" type="checkbox"><span>Кэш звуков без лагов в замесах</span></label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input data-opt="tileAnim" type="checkbox"><span>Откл. анимацию клеток при посадке</span></label>
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer;border-top:1px solid rgba(255,255,255,0.1);padding-top:5px;"><input data-opt="showFps" type="checkbox"><span>Показывать счётчик FPS</span></label>
         </div>
         <div style="display:flex;gap:6px;">
@@ -2360,7 +2521,7 @@
     });
     panelEl.querySelector("#opt-all-on").onclick = () => {
       OptCfg.master = true; OptCfg.webgl = true; OptCfg.shaders = true;
-      OptCfg.dragonbones = true; OptCfg.pools = true; OptCfg.ui = true; OptCfg.audio = true;
+      OptCfg.dragonbones = true; OptCfg.pools = true; OptCfg.ui = true; OptCfg.audio = true; OptCfg.tileAnim = true;
       saveOptCfg();
       syncOptCheckboxes();
     };
